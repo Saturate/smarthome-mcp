@@ -5,6 +5,15 @@ use std::time::Duration;
 use crate::ha::HaClient;
 use crate::z2m::Z2mClient;
 
+const HA_WEBSOCKET_TOOL_PREFIXES: &[&str] = &[];
+
+/// Whether a tool talks to HA over the websocket API rather than REST.
+pub fn tool_uses_ha_websocket(tool_name: &str) -> bool {
+    HA_WEBSOCKET_TOOL_PREFIXES
+        .iter()
+        .any(|prefix| tool_name.starts_with(prefix))
+}
+
 #[derive(Clone)]
 pub struct BackendStatus {
     ha_available: Option<Arc<AtomicBool>>,
@@ -23,6 +32,7 @@ impl BackendStatus {
         };
 
         if let (Some(client), Some(flag)) = (&status.ha_client, &status.ha_available) {
+            client.ws().start();
             let client = client.clone();
             let flag = flag.clone();
             tokio::spawn(async move {
@@ -37,6 +47,14 @@ impl BackendStatus {
         self.ha_available
             .as_ref()
             .map(|f| f.load(Ordering::Relaxed))
+    }
+
+    pub fn ha_ws_available(&self) -> Option<bool> {
+        self.ha_client.as_ref().map(|c| c.ws().is_connected())
+    }
+
+    pub fn ha_ws_error(&self) -> Option<String> {
+        self.ha_client.as_ref().and_then(|c| c.ws().last_error())
     }
 
     pub async fn z2m_available(&self) -> Option<bool> {
@@ -55,7 +73,9 @@ impl BackendStatus {
     }
 
     pub fn tool_backend_available(&self, tool_name: &str) -> Option<bool> {
-        if tool_name.starts_with("ha_") {
+        if tool_uses_ha_websocket(tool_name) {
+            self.ha_ws_available()
+        } else if tool_name.starts_with("ha_") {
             self.ha_available()
         } else if tool_name.starts_with("z2m_") {
             // Z2M availability check is async; for sync context, return None

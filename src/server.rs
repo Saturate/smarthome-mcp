@@ -849,13 +849,27 @@ async fn health_handler(status: BackendStatus) -> axum::Json<serde_json::Value> 
 
     if status.ha_configured() {
         any_configured = true;
+        let websocket = match status.ha_ws_available() {
+            Some(true) => serde_json::json!({"status": "ok"}),
+            _ => serde_json::json!({
+                "status": "unavailable",
+                "error": status.ha_ws_error().unwrap_or_else(|| "not connected".to_string()),
+            }),
+        };
         if status.ha_available() == Some(true) {
-            backends.insert("ha".to_string(), serde_json::json!({"status": "ok"}));
+            backends.insert(
+                "ha".to_string(),
+                serde_json::json!({"status": "ok", "websocket": websocket}),
+            );
         } else {
             all_ok = false;
             backends.insert(
                 "ha".to_string(),
-                serde_json::json!({"status": "unavailable", "error": "HA REST API unreachable"}),
+                serde_json::json!({
+                    "status": "unavailable",
+                    "error": "HA REST API unreachable",
+                    "websocket": websocket,
+                }),
             );
         }
     }

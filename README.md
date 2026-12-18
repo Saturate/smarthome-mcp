@@ -168,18 +168,18 @@ scopes = ["ha:read", "z2m:read"]
 {
   "status": "ok",
   "backends": {
-    "ha": { "status": "ok" },
+    "ha": { "status": "ok", "websocket": { "status": "ok" } },
     "z2m": { "status": "ok" }
   }
 }
 ```
 
-`status` is `"ok"` when all configured backends are reachable, `"degraded"` when at least one is down, `"unavailable"` when all are down. The server starts and serves requests even when backends are unreachable.
+`status` is `"ok"` when all configured backends are reachable, `"degraded"` when at least one is down, `"unavailable"` when all are down. `ha.websocket` reports the HA websocket connection separately (with the last connect or auth error when it is down); it does not change the overall `status`. The server starts and serves requests even when backends are unreachable.
 
 ## Architecture
 
 - **MCP transport**: [rmcp](https://crates.io/crates/rmcp) with streamable HTTP via axum
-- **HA client**: reqwest with 10s timeouts
+- **HA client**: reqwest with 10s timeouts for REST, plus one persistent websocket connection (tokio-tungstenite, rustls) to `/api/websocket` for admin commands. The websocket URL is derived from `HA_URL` (`http` to `ws`, `https` to `wss`), authenticates with `HA_TOKEN`, sends a ping every 30s and reconnects with exponential backoff (1s to 60s). Tools that need it return `-32002` while it is down.
 - **Z2M client**: rumqttc with in-memory device cache from retained `bridge/devices` topic
 - **Docker**: multi-arch (amd64 + arm64) static musl binary on scratch
 

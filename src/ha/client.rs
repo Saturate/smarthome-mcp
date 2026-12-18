@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::HaConfig;
+use crate::ha::ws::{HaWsClient, HaWsError};
 use crate::util::parse_jinja_list;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -23,6 +24,7 @@ pub struct HaEntityState {
 pub struct HaClient {
     client: Client,
     base_url: String,
+    ws: HaWsClient,
 }
 
 impl HaClient {
@@ -41,7 +43,20 @@ impl HaClient {
             .build()
             .expect("failed to build HTTP client");
 
-        Self { client, base_url }
+        let ws = HaWsClient::new(&base_url, &config.token);
+        Self {
+            client,
+            base_url,
+            ws,
+        }
+    }
+
+    pub fn ws(&self) -> &HaWsClient {
+        &self.ws
+    }
+
+    pub async fn ws_request(&self, msg_type: &str, fields: Value) -> Result<Value, HaError> {
+        Ok(self.ws.request(msg_type, fields).await?)
     }
 
     pub async fn get_states(&self) -> Result<Vec<HaEntityState>, HaError> {
@@ -185,4 +200,6 @@ pub enum HaError {
     Http(#[from] reqwest::Error),
     #[error("parse error: {0}")]
     Parse(String),
+    #[error(transparent)]
+    Ws(#[from] HaWsError),
 }

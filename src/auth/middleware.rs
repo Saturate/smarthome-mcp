@@ -8,7 +8,7 @@ use http_body_util::BodyExt;
 
 use super::AuthResolver;
 use super::scopes::tool_required_scope;
-use crate::backend_status::BackendStatus;
+use crate::backend_status::{BackendStatus, tool_uses_ha_websocket};
 
 fn jsonrpc_error(id: serde_json::Value, code: i32, message: String) -> Response<Body> {
     let body = serde_json::json!({
@@ -188,6 +188,18 @@ async fn check_backend_availability(
     tool_name: &str,
     request_id: serde_json::Value,
 ) -> Option<Response<Body>> {
+    if tool_uses_ha_websocket(tool_name) && status.ha_ws_available() == Some(false) {
+        let detail = status
+            .ha_ws_error()
+            .map(|e| format!(": {e}"))
+            .unwrap_or_default();
+        return Some(jsonrpc_error(
+            request_id,
+            -32002,
+            format!("Home Assistant websocket API is currently unavailable{detail}"),
+        ));
+    }
+
     if tool_name.starts_with("ha_") && status.ha_available() == Some(false) {
         return Some(jsonrpc_error(
             request_id,
