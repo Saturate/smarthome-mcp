@@ -56,7 +56,7 @@ docker run -d \
   -e HA_URL=http://homeassistant.local:8123 \
   -e HA_TOKEN=your_token \
   -e Z2M_MQTT_HOST=mqtt://localhost:1883 \
-  ghcr.io/alkj/smarthome-mcp:latest
+  ghcr.io/saturate/smarthome-mcp:latest
 ```
 
 Or with a config file:
@@ -66,7 +66,7 @@ docker run -d \
   -p 3000:3000 \
   -v ./config.toml:/config.toml \
   -e CONFIG_FILE=/config.toml \
-  ghcr.io/alkj/smarthome-mcp:latest
+  ghcr.io/saturate/smarthome-mcp:latest
 ```
 
 ### Run locally
