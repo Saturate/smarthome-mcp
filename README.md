@@ -142,9 +142,12 @@ Three strategies, evaluated in order (first match wins):
 | ------------- | -------------------------------------------------------- |
 | `ha:read`     | Entity/area state queries, listing, search               |
 | `ha:control`  | Light control, todo management, `ha_service.call`        |
+| `ha:admin`    | Change HA configuration: dashboards, helpers, Energy prefs |
 | `z2m:read`    | Device/group listing, state queries, bridge info         |
 | `z2m:control` | Device set/rename, group management, permit join         |
-| `*`           | All scopes                                               |
+| `*`           | All scopes, including `ha:admin`                         |
+
+`ha:admin` is not implied by `ha:control`. Grant it only to clients you trust to edit your HA configuration; the open mode (no `[auth]` section) and `*` both include it.
 
 Example: give your local network full access, external clients read-only:
 

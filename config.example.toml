@@ -18,6 +18,7 @@ base_topic = "zigbee2mqtt"
 # Scopes:
 #   ha:read      entity/area state queries, listing, search
 #   ha:control   light control, todo management, service.call
+#   ha:admin     dashboards, helpers (config flows), energy dashboard changes
 #   z2m:read     device/group listing, state queries, bridge info
 #   z2m:control  device set, rename, group management, permit_join
 #   *            all scopes

@@ -4,6 +4,7 @@ use std::collections::HashSet;
 pub enum Scope {
     HaRead,
     HaControl,
+    HaAdmin,
     Z2mRead,
     Z2mControl,
 }
@@ -13,6 +14,7 @@ impl Scope {
         match s {
             "ha:read" => Some(Self::HaRead),
             "ha:control" => Some(Self::HaControl),
+            "ha:admin" => Some(Self::HaAdmin),
             "z2m:read" => Some(Self::Z2mRead),
             "z2m:control" => Some(Self::Z2mControl),
             _ => None,
@@ -23,6 +25,7 @@ impl Scope {
         match self {
             Self::HaRead => "ha:read",
             Self::HaControl => "ha:control",
+            Self::HaAdmin => "ha:admin",
             Self::Z2mRead => "z2m:read",
             Self::Z2mControl => "z2m:control",
         }
@@ -35,6 +38,7 @@ pub fn parse_scopes(strings: &[String]) -> HashSet<Scope> {
         if s == "*" {
             scopes.insert(Scope::HaRead);
             scopes.insert(Scope::HaControl);
+            scopes.insert(Scope::HaAdmin);
             scopes.insert(Scope::Z2mRead);
             scopes.insert(Scope::Z2mControl);
             return scopes;
@@ -92,8 +96,22 @@ mod tests {
         let scopes = parse_scopes(&["*".to_string()]);
         assert!(scopes.contains(&Scope::HaRead));
         assert!(scopes.contains(&Scope::HaControl));
+        assert!(scopes.contains(&Scope::HaAdmin));
         assert!(scopes.contains(&Scope::Z2mRead));
         assert!(scopes.contains(&Scope::Z2mControl));
+    }
+
+    #[test]
+    fn admin_is_separate_from_control() {
+        let control = parse_scopes(&["ha:control".to_string()]);
+        assert!(!control.contains(&Scope::HaAdmin));
+        let admin = parse_scopes(&["ha:admin".to_string()]);
+        assert!(admin.contains(&Scope::HaAdmin));
+        assert!(!admin.contains(&Scope::HaControl));
+        assert_eq!(
+            Scope::parse("ha:admin").map(|s| s.as_str()),
+            Some("ha:admin")
+        );
     }
 
     #[test]
