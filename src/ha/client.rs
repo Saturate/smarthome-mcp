@@ -320,6 +320,21 @@ impl HaClient {
             .await
     }
 
+    pub async fn energy_prefs(&self) -> Result<Value, HaError> {
+        self.ws_request("energy/get_prefs", Value::Null).await
+    }
+
+    pub async fn energy_save_device_consumption(
+        &self,
+        device_consumption: Vec<Value>,
+    ) -> Result<Value, HaError> {
+        self.ws_request(
+            "energy/save_prefs",
+            serde_json::json!({"device_consumption": device_consumption}),
+        )
+        .await
+    }
+
     pub async fn check_connection(&self) -> Result<(), HaError> {
         self.client
             .get(format!("{}/api/", self.base_url))

@@ -59,7 +59,8 @@ pub fn tool_required_scope(tool_name: &str) -> Option<Scope> {
         | "ha_area.get_status"
         | "ha_area.list"
         | "ha_todo.get_items"
-        | "ha_dashboard.list" => Some(Scope::HaRead),
+        | "ha_dashboard.list"
+        | "ha_energy.get_prefs" => Some(Scope::HaRead),
 
         // HA control
         "ha_light.turn_on"
@@ -77,7 +78,8 @@ pub fn tool_required_scope(tool_name: &str) -> Option<Scope> {
         | "ha_dashboard.create"
         | "ha_dashboard.save_config"
         | "ha_dashboard.upsert_view"
-        | "ha_helper.create" => Some(Scope::HaAdmin),
+        | "ha_helper.create"
+        | "ha_energy.add_device" => Some(Scope::HaAdmin),
 
         // Z2M read
         "z2m_device.list" | "z2m_device.get_state" | "z2m_group.list" | "z2m_bridge.info" => {

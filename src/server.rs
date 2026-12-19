@@ -15,7 +15,7 @@ use crate::auth::AuthResolver;
 use crate::auth::middleware::{AuthLayer, BackendCheckLayer};
 use crate::backend_status::BackendStatus;
 use crate::ha::client::HaError;
-use crate::ha::{HaClient, HaWsError, config_flow, dashboard};
+use crate::ha::{HaClient, HaWsError, config_flow, dashboard, energy};
 use crate::z2m::Z2mClient;
 
 #[derive(Clone)]
@@ -228,6 +228,20 @@ struct HelperCreateParam {
         description = "Fields for any later form steps, in order. Omit for single-step helpers."
     )]
     next_steps: Option<Vec<serde_json::Value>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct EnergyAddDeviceParam {
+    #[schemars(
+        description = "Statistic id of the device's energy sensor (kWh, total_increasing), e.g. sensor.plug_energy"
+    )]
+    stat_consumption: String,
+    #[schemars(description = "Optional display name in the Energy dashboard")]
+    name: Option<String>,
+    #[schemars(
+        description = "Optional statistic id of an upstream device this one is metered under"
+    )]
+    included_in_stat: Option<String>,
 }
 
 // ── State summarization ─────────────────────────────────────────────
@@ -849,6 +863,79 @@ impl SmartHomeMcp {
             }
         }
         Self::text_result(out)
+    }
+
+    // ── Energy ──────────────────────────────────────────────────────
+
+    #[tool(
+        name = "ha_energy.get_prefs",
+        description = "Get Energy dashboard preferences: energy sources and individual devices"
+    )]
+    async fn ha_energy_get_prefs(&self) -> String {
+        let ha = match self.ha_or_err() {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        match ha.energy_prefs().await {
+            Ok(prefs) => Self::text_result(prefs),
+            Err(HaError::Ws(HaWsError::Command { code, .. }))
+                if code == energy::PREFS_NOT_FOUND =>
+            {
+                Self::text_result(serde_json::json!({
+                    "message": "Energy dashboard has not been configured yet",
+                }))
+            }
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    #[tool(
+        name = "ha_energy.add_device",
+        description = "Add a device to the Energy dashboard's individual devices. Does nothing if a device with the same stat_consumption is already there; never changes energy sources or other devices."
+    )]
+    async fn ha_energy_add_device(
+        &self,
+        Parameters(p): Parameters<EnergyAddDeviceParam>,
+    ) -> String {
+        let ha = match self.ha_or_err() {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        let prefs = match ha.energy_prefs().await {
+            Ok(prefs) => prefs,
+            Err(HaError::Ws(HaWsError::Command { code, .. }))
+                if code == energy::PREFS_NOT_FOUND =>
+            {
+                serde_json::json!({})
+            }
+            Err(e) => return format!("error: {e}"),
+        };
+        let update = match energy::add_device(
+            &prefs,
+            &p.stat_consumption,
+            p.name.as_deref(),
+            p.included_in_stat.as_deref(),
+        ) {
+            Ok(update) => update,
+            Err(e) => return format!("error: {e}"),
+        };
+        if !update.added {
+            return Self::text_result(serde_json::json!({
+                "added": false,
+                "message": format!("{} is already an individual device", p.stat_consumption),
+                "device_consumption": update.device_consumption,
+            }));
+        }
+        match ha
+            .energy_save_device_consumption(update.device_consumption)
+            .await
+        {
+            Ok(saved) => Self::text_result(serde_json::json!({
+                "added": true,
+                "device_consumption": saved.get("device_consumption"),
+            })),
+            Err(e) => format!("error: {e}"),
+        }
     }
 
     // ── Z2M read tools ──────────────────────────────────────────────
