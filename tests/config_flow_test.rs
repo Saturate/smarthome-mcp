@@ -16,6 +16,7 @@ enum Script {
     TwoSteps,
     RejectsData,
     SchemaError,
+    Menu,
 }
 
 #[derive(Clone)]
@@ -63,6 +64,18 @@ async fn start(
         .unwrap_or_default()
         .to_string();
     mock.record(format!("start {} {auth}", body["handler"]));
+    if let Script::Menu = mock.script {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "type": "menu",
+                "flow_id": "flow1",
+                "handler": "template",
+                "step_id": "user",
+                "menu_options": ["binary_sensor", "sensor"],
+            })),
+        );
+    }
     (StatusCode::OK, form("user", json!({})))
 }
 
@@ -91,6 +104,7 @@ async fn step(
             StatusCode::OK,
             form("user", json!({"source": "entity_not_found"})),
         ),
+        Script::Menu => (StatusCode::OK, created()),
         Script::SchemaError => (
             StatusCode::BAD_REQUEST,
             Json(json!({"message": "extra keys not allowed @ data['bogus']"})),
@@ -207,4 +221,23 @@ async fn http_error_aborts_and_keeps_ha_message() {
         "{err}"
     );
     assert_eq!(calls(&log).last().map(String::as_str), Some("delete flow1"));
+}
+
+#[tokio::test]
+async fn menu_flow_is_rejected_clearly_and_aborted() {
+    let (client, log) = serve(Script::Menu).await;
+    let err = client
+        .create_config_entry("template", vec![json!({"name": "x"})])
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("'menu'"), "{msg}");
+    assert!(msg.contains("only form steps"), "{msg}");
+    assert_eq!(
+        calls(&log),
+        vec![
+            "start \"template\" Bearer test-token".to_string(),
+            "delete flow1".to_string()
+        ]
+    );
 }

@@ -217,7 +217,7 @@ struct DashboardViewParam {
 #[derive(Debug, Deserialize, JsonSchema)]
 struct HelperCreateParam {
     #[schemars(
-        description = "Integration domain that owns the config flow, e.g. utility_meter, template, derivative, counter"
+        description = "Integration domain that owns the config flow, e.g. utility_meter, derivative, integration, threshold. Flows that open with a menu (such as template) are not supported."
     )]
     handler: String,
     #[schemars(

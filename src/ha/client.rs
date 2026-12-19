@@ -276,7 +276,7 @@ impl HaClient {
                         self.abort_flow(id).await;
                     }
                     return Err(HaError::Flow(format!(
-                        "flow returned '{flow_type}', which this tool cannot drive; response: {response}"
+                        "flow returned a '{flow_type}' step, which this tool cannot drive (only form steps are supported); the flow was aborted. Response: {response}"
                     )));
                 }
                 FlowState::Form {
