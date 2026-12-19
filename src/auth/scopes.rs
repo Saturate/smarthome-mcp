@@ -58,7 +58,8 @@ pub fn tool_required_scope(tool_name: &str) -> Option<Scope> {
         | "ha_entity.search"
         | "ha_area.get_status"
         | "ha_area.list"
-        | "ha_todo.get_items" => Some(Scope::HaRead),
+        | "ha_todo.get_items"
+        | "ha_dashboard.list" => Some(Scope::HaRead),
 
         // HA control
         "ha_light.turn_on"
@@ -70,6 +71,12 @@ pub fn tool_required_scope(tool_name: &str) -> Option<Scope> {
         | "ha_todo.update_item"
         | "ha_todo.remove_item"
         | "ha_service.call" => Some(Scope::HaControl),
+
+        // HA admin
+        "ha_dashboard.get_config"
+        | "ha_dashboard.create"
+        | "ha_dashboard.save_config"
+        | "ha_dashboard.upsert_view" => Some(Scope::HaAdmin),
 
         // Z2M read
         "z2m_device.list" | "z2m_device.get_state" | "z2m_group.list" | "z2m_bridge.info" => {
@@ -143,6 +150,14 @@ mod tests {
         assert_eq!(
             tool_required_scope("z2m_device.set"),
             Some(Scope::Z2mControl)
+        );
+        assert_eq!(
+            tool_required_scope("ha_dashboard.list"),
+            Some(Scope::HaRead)
+        );
+        assert_eq!(
+            tool_required_scope("ha_dashboard.upsert_view"),
+            Some(Scope::HaAdmin)
         );
         assert_eq!(tool_required_scope("unknown_tool"), None);
     }

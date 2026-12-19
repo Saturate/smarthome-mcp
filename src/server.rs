@@ -14,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 use crate::auth::AuthResolver;
 use crate::auth::middleware::{AuthLayer, BackendCheckLayer};
 use crate::backend_status::BackendStatus;
-use crate::ha::HaClient;
+use crate::ha::client::HaError;
+use crate::ha::{HaClient, HaWsError, dashboard};
 use crate::z2m::Z2mClient;
 
 #[derive(Clone)]
@@ -167,6 +168,50 @@ struct ServiceCallParam {
     service: String,
     #[schemars(description = "Service data payload")]
     data: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DashboardUrlPathParam {
+    #[schemars(
+        description = "Dashboard url_path, e.g. energy-plugs. Omit for the default dashboard."
+    )]
+    url_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DashboardCreateParam {
+    #[schemars(
+        description = "URL slug for the new dashboard. Must be lowercase and contain a hyphen, e.g. energy-plugs."
+    )]
+    url_path: String,
+    #[schemars(description = "Title shown in the sidebar")]
+    title: String,
+    #[schemars(description = "Optional icon, e.g. mdi:flash")]
+    icon: Option<String>,
+    #[schemars(description = "Show in the sidebar (default true)")]
+    show_in_sidebar: Option<bool>,
+    #[schemars(description = "Only admins can see it (default false)")]
+    require_admin: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DashboardSaveParam {
+    #[schemars(description = "Dashboard url_path. Omit for the default dashboard.")]
+    url_path: Option<String>,
+    #[schemars(
+        description = "Complete dashboard config ({\"views\": [...]}). Replaces the whole dashboard."
+    )]
+    config: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DashboardViewParam {
+    #[schemars(description = "Dashboard url_path. Omit for the default dashboard.")]
+    url_path: Option<String>,
+    #[schemars(
+        description = "One view object with a string 'path'. Replaces the view with the same path or is appended."
+    )]
+    view: serde_json::Value,
 }
 
 // ── State summarization ─────────────────────────────────────────────
@@ -601,6 +646,135 @@ impl SmartHomeMcp {
         let data = p.data.unwrap_or(serde_json::json!({}));
         match ha.call_service(&p.domain, &p.service, data).await {
             Ok(result) => Self::text_result(result),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    // ── Dashboards ──────────────────────────────────────────────────
+
+    #[tool(
+        name = "ha_dashboard.list",
+        description = "List Lovelace dashboards (the default dashboard is not included; its url_path is omitted)"
+    )]
+    async fn ha_dashboard_list(&self) -> String {
+        let ha = match self.ha_or_err() {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        match ha.lovelace_dashboards().await {
+            Ok(result) => Self::text_result(result),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    #[tool(
+        name = "ha_dashboard.get_config",
+        description = "Get a dashboard's Lovelace config. Omit url_path for the default dashboard."
+    )]
+    async fn ha_dashboard_get_config(
+        &self,
+        Parameters(p): Parameters<DashboardUrlPathParam>,
+    ) -> String {
+        let ha = match self.ha_or_err() {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        match ha.lovelace_config(p.url_path.as_deref()).await {
+            Ok(result) => Self::text_result(result),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    #[tool(
+        name = "ha_dashboard.create",
+        description = "Create a new storage-mode dashboard. url_path must be a lowercase slug containing a hyphen."
+    )]
+    async fn ha_dashboard_create(&self, Parameters(p): Parameters<DashboardCreateParam>) -> String {
+        let ha = match self.ha_or_err() {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        if let Err(e) = dashboard::validate_url_path(&p.url_path) {
+            return format!("error: {e}");
+        }
+        let mut fields = serde_json::json!({
+            "url_path": p.url_path,
+            "title": p.title,
+            "mode": "storage",
+            "show_in_sidebar": p.show_in_sidebar.unwrap_or(true),
+            "require_admin": p.require_admin.unwrap_or(false),
+        });
+        if let Some(icon) = p.icon {
+            fields["icon"] = serde_json::Value::String(icon);
+        }
+        match ha.lovelace_create_dashboard(fields).await {
+            Ok(result) => Self::text_result(result),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    #[tool(
+        name = "ha_dashboard.save_config",
+        description = "Replace a dashboard's whole Lovelace config. Read it with ha_dashboard.get_config first; to change one view use ha_dashboard.upsert_view."
+    )]
+    async fn ha_dashboard_save_config(
+        &self,
+        Parameters(p): Parameters<DashboardSaveParam>,
+    ) -> String {
+        let ha = match self.ha_or_err() {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        if !p.config.is_object() {
+            return "error: config must be a JSON object".to_string();
+        }
+        match ha
+            .lovelace_save_config(p.url_path.as_deref(), p.config)
+            .await
+        {
+            Ok(_) => Self::text_result(serde_json::json!({
+                "saved": p.url_path.as_deref().unwrap_or("default dashboard"),
+            })),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    #[tool(
+        name = "ha_dashboard.upsert_view",
+        description = "Add a view to a dashboard, or replace the view with the same path, keeping every other view. Works on a freshly created empty dashboard."
+    )]
+    async fn ha_dashboard_upsert_view(
+        &self,
+        Parameters(p): Parameters<DashboardViewParam>,
+    ) -> String {
+        let ha = match self.ha_or_err() {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        let url_path = p.url_path.as_deref();
+        let mut config = match ha.lovelace_config(url_path).await {
+            Ok(config) => config,
+            Err(HaError::Ws(HaWsError::Command { code, .. }))
+                if code == dashboard::CONFIG_NOT_FOUND && url_path.is_some() =>
+            {
+                serde_json::json!({"views": []})
+            }
+            Err(HaError::Ws(HaWsError::Command { code, .. }))
+                if code == dashboard::CONFIG_NOT_FOUND =>
+            {
+                return "error: the default dashboard is auto-generated. Saving a view would replace it with a single-view dashboard; take control with ha_dashboard.save_config and a full config instead.".to_string();
+            }
+            Err(e) => return format!("error: {e}"),
+        };
+        let outcome = match dashboard::upsert_view(&mut config, p.view) {
+            Ok(outcome) => outcome,
+            Err(e) => return format!("error: {e}"),
+        };
+        match ha.lovelace_save_config(url_path, config).await {
+            Ok(_) => Self::text_result(serde_json::json!({
+                "dashboard": url_path.unwrap_or("default dashboard"),
+                "view": outcome,
+            })),
             Err(e) => format!("error: {e}"),
         }
     }

@@ -178,6 +178,35 @@ impl HaClient {
         serde_json::from_str(&raw).map_err(|e| HaError::Parse(e.to_string()))
     }
 
+    pub async fn lovelace_dashboards(&self) -> Result<Value, HaError> {
+        self.ws_request("lovelace/dashboards/list", Value::Null)
+            .await
+    }
+
+    pub async fn lovelace_config(&self, url_path: Option<&str>) -> Result<Value, HaError> {
+        self.ws_request(
+            "lovelace/config",
+            serde_json::json!({"url_path": url_path, "force": false}),
+        )
+        .await
+    }
+
+    pub async fn lovelace_save_config(
+        &self,
+        url_path: Option<&str>,
+        config: Value,
+    ) -> Result<Value, HaError> {
+        self.ws_request(
+            "lovelace/config/save",
+            serde_json::json!({"url_path": url_path, "config": config}),
+        )
+        .await
+    }
+
+    pub async fn lovelace_create_dashboard(&self, fields: Value) -> Result<Value, HaError> {
+        self.ws_request("lovelace/dashboards/create", fields).await
+    }
+
     pub async fn check_connection(&self) -> Result<(), HaError> {
         self.client
             .get(format!("{}/api/", self.base_url))

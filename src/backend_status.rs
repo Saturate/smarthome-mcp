@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::ha::HaClient;
 use crate::z2m::Z2mClient;
 
-const HA_WEBSOCKET_TOOL_PREFIXES: &[&str] = &[];
+const HA_WEBSOCKET_TOOL_PREFIXES: &[&str] = &["ha_dashboard."];
 
 /// Whether a tool talks to HA over the websocket API rather than REST.
 pub fn tool_uses_ha_websocket(tool_name: &str) -> bool {

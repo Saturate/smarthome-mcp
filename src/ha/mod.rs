@@ -1,4 +1,5 @@
 pub mod client;
+pub mod dashboard;
 pub mod ws;
 
 pub use client::HaClient;
