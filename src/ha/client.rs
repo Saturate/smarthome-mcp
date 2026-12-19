@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::HaConfig;
+use crate::ha::config_flow::{self, FlowState, MAX_FLOW_STEPS};
 use crate::ha::ws::{HaWsClient, HaWsError};
 use crate::util::parse_jinja_list;
 
@@ -207,6 +208,118 @@ impl HaClient {
         self.ws_request("lovelace/dashboards/create", fields).await
     }
 
+    async fn post_flow(&self, path: &str, body: &Value) -> Result<Value, HaError> {
+        let resp = self
+            .client
+            .post(format!("{}{path}", self.base_url))
+            .json(body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(HaError::Api {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        Ok(resp.json().await?)
+    }
+
+    async fn abort_flow(&self, flow_id: &str) {
+        if flow_id.is_empty() {
+            return;
+        }
+        let outcome = self
+            .client
+            .delete(format!(
+                "{}/api/config/config_entries/flow/{flow_id}",
+                self.base_url
+            ))
+            .send()
+            .await;
+        if let Err(e) = outcome {
+            tracing::debug!(error = %e, flow_id, "failed to abort HA config flow");
+        }
+    }
+
+    /// Runs a config flow for `handler` to completion, submitting `steps` in order to each form.
+    ///
+    /// Returns HA's `create_entry` response. Any other outcome aborts the flow and returns an error.
+    pub async fn create_config_entry(
+        &self,
+        handler: &str,
+        steps: Vec<Value>,
+    ) -> Result<Value, HaError> {
+        let mut response = self
+            .post_flow(
+                "/api/config/config_entries/flow",
+                &serde_json::json!({"handler": handler, "show_advanced_options": true}),
+            )
+            .await?;
+        let mut steps = steps.into_iter();
+        let mut submitted = 0;
+
+        loop {
+            let (flow_id, step_id, errors, data_schema) = match config_flow::classify(&response) {
+                FlowState::Created => return Ok(response),
+                FlowState::Aborted { reason } => {
+                    return Err(HaError::Flow(format!("HA aborted the flow: {reason}")));
+                }
+                FlowState::Unsupported { flow_type } => {
+                    if let Some(id) = response.get("flow_id").and_then(Value::as_str) {
+                        self.abort_flow(id).await;
+                    }
+                    return Err(HaError::Flow(format!(
+                        "flow returned '{flow_type}', which this tool cannot drive; response: {response}"
+                    )));
+                }
+                FlowState::Form {
+                    flow_id,
+                    step_id,
+                    errors,
+                    data_schema,
+                } => (flow_id, step_id, errors, data_schema),
+            };
+
+            if config_flow::has_errors(&errors) {
+                self.abort_flow(&flow_id).await;
+                return Err(HaError::Flow(format!(
+                    "HA rejected step '{step_id}': {errors}"
+                )));
+            }
+            let Some(data) = steps.next() else {
+                self.abort_flow(&flow_id).await;
+                return Err(HaError::Flow(format!(
+                    "flow needs input for step '{step_id}' but no more step data was given; schema: {data_schema}"
+                )));
+            };
+            if submitted >= MAX_FLOW_STEPS {
+                self.abort_flow(&flow_id).await;
+                return Err(HaError::Flow(format!(
+                    "flow did not finish within {MAX_FLOW_STEPS} steps"
+                )));
+            }
+            submitted += 1;
+
+            response = match self
+                .post_flow(&format!("/api/config/config_entries/flow/{flow_id}"), &data)
+                .await
+            {
+                Ok(next) => next,
+                Err(e) => {
+                    self.abort_flow(&flow_id).await;
+                    return Err(e);
+                }
+            };
+        }
+    }
+
+    pub async fn entity_registry(&self) -> Result<Value, HaError> {
+        self.ws_request("config/entity_registry/list", Value::Null)
+            .await
+    }
+
     pub async fn check_connection(&self) -> Result<(), HaError> {
         self.client
             .get(format!("{}/api/", self.base_url))
@@ -229,6 +342,10 @@ pub enum HaError {
     Http(#[from] reqwest::Error),
     #[error("parse error: {0}")]
     Parse(String),
+    #[error("HA returned HTTP {status}: {body}")]
+    Api { status: u16, body: String },
+    #[error("config flow failed: {0}")]
+    Flow(String),
     #[error(transparent)]
     Ws(#[from] HaWsError),
 }

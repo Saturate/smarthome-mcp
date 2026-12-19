@@ -1,4 +1,5 @@
 pub mod client;
+pub mod config_flow;
 pub mod dashboard;
 pub mod ws;
 

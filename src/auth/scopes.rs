@@ -76,7 +76,8 @@ pub fn tool_required_scope(tool_name: &str) -> Option<Scope> {
         "ha_dashboard.get_config"
         | "ha_dashboard.create"
         | "ha_dashboard.save_config"
-        | "ha_dashboard.upsert_view" => Some(Scope::HaAdmin),
+        | "ha_dashboard.upsert_view"
+        | "ha_helper.create" => Some(Scope::HaAdmin),
 
         // Z2M read
         "z2m_device.list" | "z2m_device.get_state" | "z2m_group.list" | "z2m_bridge.info" => {

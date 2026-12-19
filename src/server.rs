@@ -15,7 +15,7 @@ use crate::auth::AuthResolver;
 use crate::auth::middleware::{AuthLayer, BackendCheckLayer};
 use crate::backend_status::BackendStatus;
 use crate::ha::client::HaError;
-use crate::ha::{HaClient, HaWsError, dashboard};
+use crate::ha::{HaClient, HaWsError, config_flow, dashboard};
 use crate::z2m::Z2mClient;
 
 #[derive(Clone)]
@@ -214,6 +214,22 @@ struct DashboardViewParam {
     view: serde_json::Value,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct HelperCreateParam {
+    #[schemars(
+        description = "Integration domain that owns the config flow, e.g. utility_meter, template, derivative, counter"
+    )]
+    handler: String,
+    #[schemars(
+        description = "Fields for the first form step, e.g. for utility_meter: {\"name\": \"Plug daily\", \"source\": \"sensor.plug_energy\", \"cycle\": \"daily\", \"offset\": 0, \"tariffs\": [], \"net_consumption\": false, \"delta_values\": false, \"periodically_resetting\": true, \"always_available\": false}"
+    )]
+    data: serde_json::Value,
+    #[schemars(
+        description = "Fields for any later form steps, in order. Omit for single-step helpers."
+    )]
+    next_steps: Option<Vec<serde_json::Value>>,
+}
+
 // ── State summarization ─────────────────────────────────────────────
 
 const USEFUL_ATTRIBUTES: &[&str] = &[
@@ -241,6 +257,22 @@ fn summarize_state(entity: &crate::ha::client::HaEntityState) -> serde_json::Val
         }
     }
     result
+}
+
+const ENTITY_LOOKUP_ATTEMPTS: usize = 10;
+const ENTITY_LOOKUP_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
+async fn lookup_entry_entities(ha: &HaClient, entry_id: &str) -> Result<Vec<String>, HaError> {
+    let mut ids = Vec::new();
+    for _ in 0..ENTITY_LOOKUP_ATTEMPTS {
+        let registry = ha.entity_registry().await?;
+        ids = config_flow::entities_for_entry(&registry, entry_id);
+        if !ids.is_empty() {
+            break;
+        }
+        tokio::time::sleep(ENTITY_LOOKUP_DELAY).await;
+    }
+    Ok(ids)
 }
 
 // ── Tool implementations ────────────────────────────────────────────
@@ -777,6 +809,46 @@ impl SmartHomeMcp {
             })),
             Err(e) => format!("error: {e}"),
         }
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────────
+
+    #[tool(
+        name = "ha_helper.create",
+        description = "Create a helper (config entry) through its config flow, e.g. utility_meter. Returns the created entry and its entity ids. If the flow needs more input, the error includes the form schema."
+    )]
+    async fn ha_helper_create(&self, Parameters(p): Parameters<HelperCreateParam>) -> String {
+        let ha = match self.ha_or_err() {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        if !p.data.is_object() {
+            return "error: data must be a JSON object of form fields".to_string();
+        }
+        let mut steps = vec![p.data];
+        steps.extend(p.next_steps.unwrap_or_default());
+        if steps.iter().any(|s| !s.is_object()) {
+            return "error: every entry in next_steps must be a JSON object".to_string();
+        }
+        let created = match ha.create_config_entry(&p.handler, steps).await {
+            Ok(created) => created,
+            Err(e) => return format!("error: {e}"),
+        };
+        let entry = created
+            .get("result")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let mut out = serde_json::json!({
+            "title": created.get("title"),
+            "entry": entry,
+        });
+        if let Some(entry_id) = entry.get("entry_id").and_then(serde_json::Value::as_str) {
+            match lookup_entry_entities(ha, entry_id).await {
+                Ok(ids) => out["entity_ids"] = serde_json::json!(ids),
+                Err(e) => out["entity_ids_error"] = serde_json::json!(e.to_string()),
+            }
+        }
+        Self::text_result(out)
     }
 
     // ── Z2M read tools ──────────────────────────────────────────────
