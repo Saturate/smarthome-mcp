@@ -1,7 +1,6 @@
 # smarthome-mcp
 
-MCP server that connects Claude Code (or any MCP client) to **Home Assistant** and **Zigbee2MQTT**. Written in Rust, ships as a single static binary under 15MB.
-
+MCP server that connects Claude Code (or any MCP client) to **Home Assistant** and **Zigbee2MQTT**. Very small file size and memory footprint.
 ## Backends
 
 ### Home Assistant (REST API)
