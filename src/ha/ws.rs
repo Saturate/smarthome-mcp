@@ -15,6 +15,7 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const COMMAND_QUEUE_DEPTH: usize = 64;
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 type Reply = oneshot::Sender<Result<Value, HaWsError>>;
 
@@ -161,7 +162,6 @@ struct Shared {
     token: String,
     connected: AtomicBool,
     started: AtomicBool,
-    cmd_tx: mpsc::Sender<Command>,
     cmd_rx: Mutex<Option<mpsc::Receiver<Command>>>,
     last_error: Mutex<Option<String>>,
 }
@@ -181,6 +181,7 @@ impl Shared {
 #[derive(Clone)]
 pub struct HaWsClient {
     shared: Arc<Shared>,
+    cmd_tx: mpsc::Sender<Command>,
 }
 
 impl fmt::Debug for HaWsClient {
@@ -202,10 +203,10 @@ impl HaWsClient {
                 token: token.to_string(),
                 connected: AtomicBool::new(false),
                 started: AtomicBool::new(false),
-                cmd_tx,
                 cmd_rx: Mutex::new(Some(cmd_rx)),
                 last_error: Mutex::new(None),
             }),
+            cmd_tx,
         }
     }
 
@@ -257,17 +258,16 @@ impl HaWsClient {
         payload.insert("type".to_string(), Value::String(msg_type.to_string()));
 
         let (reply, receiver) = oneshot::channel();
-        self.shared
-            .cmd_tx
-            .send(Command { payload, reply })
+        let exchange = async {
+            self.cmd_tx
+                .send(Command { payload, reply })
+                .await
+                .map_err(|_| HaWsError::NotConnected)?;
+            receiver.await.map_err(|_| HaWsError::ConnectionLost)?
+        };
+        tokio::time::timeout(REQUEST_TIMEOUT, exchange)
             .await
-            .map_err(|_| HaWsError::NotConnected)?;
-
-        match tokio::time::timeout(REQUEST_TIMEOUT, receiver).await {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => Err(HaWsError::ConnectionLost),
-            Err(_) => Err(HaWsError::Timeout),
-        }
+            .unwrap_or(Err(HaWsError::Timeout))
     }
 }
 
@@ -381,6 +381,17 @@ where
     }
 }
 
+async fn send_frame<S>(sink: &mut S, text: String) -> Result<(), HaWsError>
+where
+    S: Sink<Message, Error = tungstenite::Error> + Unpin,
+{
+    match tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::text(text))).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(HaWsError::Protocol(e.to_string())),
+        Err(_) => Err(HaWsError::Protocol("sending to HA timed out".to_string())),
+    }
+}
+
 async fn serve<S>(socket: S, commands: &mut mpsc::Receiver<Command>) -> Disconnect
 where
     S: Stream<Item = Result<Message, tungstenite::Error>>
@@ -400,9 +411,12 @@ where
                     correlator.fail_all(&HaWsError::ConnectionLost);
                     return Disconnect::Shutdown;
                 };
+                if command.reply.is_closed() {
+                    continue;
+                }
                 let text = correlator.register(command.payload, command.reply);
-                if let Err(e) = sink.send(Message::text(text)).await {
-                    break HaWsError::Protocol(e.to_string());
+                if let Err(e) = send_frame(&mut sink, text).await {
+                    break e;
                 }
             }
             frame = stream.next() => match frame {
@@ -416,8 +430,8 @@ where
                     break HaWsError::Protocol("no pong from HA within heartbeat interval".to_string());
                 }
                 let ping = correlator.register_ping();
-                if let Err(e) = sink.send(Message::text(ping)).await {
-                    break HaWsError::Protocol(e.to_string());
+                if let Err(e) = send_frame(&mut sink, ping).await {
+                    break e;
                 }
             }
         }
@@ -570,8 +584,9 @@ mod tests {
         assert_eq!(c.pending_len(), 1);
     }
 
-    async fn fake_ha(listener: TcpListener, token: &'static str) {
+    async fn fake_ha(listener: TcpListener, token: &'static str, seen: Arc<Mutex<Vec<String>>>) {
         while let Ok((tcp, _)) = listener.accept().await {
+            let seen = seen.clone();
             tokio::spawn(async move {
                 let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
                     return;
@@ -590,6 +605,9 @@ mod tests {
                 }
                 let _ = ws.send(Message::text(r#"{"type":"auth_ok"}"#)).await;
                 while let Ok(msg) = next_json(&mut ws).await {
+                    if let (Ok(mut log), Some(t)) = (seen.lock(), msg["type"].as_str()) {
+                        log.push(t.to_string());
+                    }
                     if msg["type"] == "drop_connection" {
                         return;
                     }
@@ -616,10 +634,39 @@ mod tests {
     }
 
     async fn spawn_fake_ha(token: &'static str) -> Option<String> {
+        spawn_recording_fake_ha(token, Arc::new(Mutex::new(Vec::new()))).await
+    }
+
+    async fn spawn_recording_fake_ha(
+        token: &'static str,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> Option<String> {
         let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
         let addr = listener.local_addr().ok()?;
-        tokio::spawn(fake_ha(listener, token));
+        tokio::spawn(fake_ha(listener, token, seen));
         Some(format!("http://{addr}"))
+    }
+
+    #[tokio::test]
+    async fn abandoned_command_is_never_sent_to_ha() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let Some(url) = spawn_recording_fake_ha("good", seen.clone()).await else {
+            panic!("could not bind fake HA");
+        };
+        let client = HaWsClient::new(&url, "good");
+        let (reply, receiver) = oneshot::channel();
+        drop(receiver);
+        let mut payload = Map::new();
+        payload.insert("type".to_string(), Value::from("lovelace/config/save"));
+        assert!(client.cmd_tx.send(Command { payload, reply }).await.is_ok());
+        client.start();
+        assert!(wait_connected(&client).await);
+        assert_eq!(
+            client.request("after", Value::Null).await,
+            Ok(serde_json::json!({"echo": "after"}))
+        );
+        let seen = seen.lock().map(|s| s.clone()).unwrap_or_default();
+        assert_eq!(seen, vec!["after".to_string()]);
     }
 
     #[tokio::test]
