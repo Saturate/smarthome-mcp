@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
@@ -7,6 +8,8 @@ use serde_json::Value;
 
 use crate::config::HaConfig;
 use crate::ha::config_flow::{self, FlowState, MAX_FLOW_STEPS};
+use crate::ha::dashboard::{self, ViewUpsert};
+use crate::ha::energy::{self, DeviceListUpdate};
 use crate::ha::ws::{HaWsClient, HaWsError};
 use crate::util::parse_jinja_list;
 
@@ -26,6 +29,7 @@ pub struct HaClient {
     client: Client,
     base_url: String,
     ws: HaWsClient,
+    config_edit: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl HaClient {
@@ -49,6 +53,7 @@ impl HaClient {
             client,
             base_url,
             ws,
+            config_edit: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -335,6 +340,72 @@ impl HaClient {
         .await
     }
 
+    /// Adds or replaces one view by `path`, holding the config-edit lock across read and save
+    /// so parallel calls from this server can't overwrite each other.
+    pub async fn upsert_dashboard_view(
+        &self,
+        url_path: Option<&str>,
+        view: Value,
+    ) -> Result<ViewUpsert, HaError> {
+        let _edit = self.config_edit.lock().await;
+        let mut config = match self.lovelace_config(url_path).await {
+            Ok(config) => config,
+            Err(HaError::Ws(HaWsError::Command { code, .. }))
+                if code == dashboard::CONFIG_NOT_FOUND && url_path.is_some() =>
+            {
+                serde_json::json!({"views": []})
+            }
+            Err(HaError::Ws(HaWsError::Command { code, .. }))
+                if code == dashboard::CONFIG_NOT_FOUND =>
+            {
+                return Err(HaError::Invalid(
+                    "the default dashboard is auto-generated. Saving a view would replace it with a single-view dashboard; take control with ha_dashboard.save_config and a full config instead.".to_string(),
+                ));
+            }
+            Err(e) => return Err(e),
+        };
+        let outcome = dashboard::upsert_view(&mut config, view).map_err(HaError::Invalid)?;
+        self.lovelace_save_config(url_path, config).await?;
+        Ok(outcome)
+    }
+
+    /// Appends a device to the Energy dashboard unless present, holding the config-edit lock
+    /// across read and save. Only `device_consumption` is written.
+    pub async fn add_energy_device(
+        &self,
+        stat_consumption: &str,
+        name: Option<&str>,
+        included_in_stat: Option<&str>,
+    ) -> Result<DeviceListUpdate, HaError> {
+        let _edit = self.config_edit.lock().await;
+        let prefs = match self.energy_prefs().await {
+            Ok(prefs) => prefs,
+            Err(HaError::Ws(HaWsError::Command { code, .. }))
+                if code == energy::PREFS_NOT_FOUND =>
+            {
+                serde_json::json!({})
+            }
+            Err(e) => return Err(e),
+        };
+        let update = energy::add_device(&prefs, stat_consumption, name, included_in_stat)
+            .map_err(HaError::Invalid)?;
+        if !update.added {
+            return Ok(update);
+        }
+        let saved = self
+            .energy_save_device_consumption(update.device_consumption)
+            .await?;
+        let device_consumption = saved
+            .get("device_consumption")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(DeviceListUpdate {
+            device_consumption,
+            added: true,
+        })
+    }
+
     pub async fn check_connection(&self) -> Result<(), HaError> {
         self.client
             .get(format!("{}/api/", self.base_url))
@@ -359,6 +430,8 @@ pub enum HaError {
     Parse(String),
     #[error("HA returned HTTP {status}: {body}")]
     Api { status: u16, body: String },
+    #[error("{0}")]
+    Invalid(String),
     #[error("config flow failed: {0}")]
     Flow(String),
     #[error(transparent)]

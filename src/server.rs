@@ -798,26 +798,8 @@ impl SmartHomeMcp {
             Err(e) => return e,
         };
         let url_path = p.url_path.as_deref();
-        let mut config = match ha.lovelace_config(url_path).await {
-            Ok(config) => config,
-            Err(HaError::Ws(HaWsError::Command { code, .. }))
-                if code == dashboard::CONFIG_NOT_FOUND && url_path.is_some() =>
-            {
-                serde_json::json!({"views": []})
-            }
-            Err(HaError::Ws(HaWsError::Command { code, .. }))
-                if code == dashboard::CONFIG_NOT_FOUND =>
-            {
-                return "error: the default dashboard is auto-generated. Saving a view would replace it with a single-view dashboard; take control with ha_dashboard.save_config and a full config instead.".to_string();
-            }
-            Err(e) => return format!("error: {e}"),
-        };
-        let outcome = match dashboard::upsert_view(&mut config, p.view) {
-            Ok(outcome) => outcome,
-            Err(e) => return format!("error: {e}"),
-        };
-        match ha.lovelace_save_config(url_path, config).await {
-            Ok(_) => Self::text_result(serde_json::json!({
+        match ha.upsert_dashboard_view(url_path, p.view).await {
+            Ok(outcome) => Self::text_result(serde_json::json!({
                 "dashboard": url_path.unwrap_or("default dashboard"),
                 "view": outcome,
             })),
@@ -901,38 +883,22 @@ impl SmartHomeMcp {
             Ok(h) => h,
             Err(e) => return e,
         };
-        let prefs = match ha.energy_prefs().await {
-            Ok(prefs) => prefs,
-            Err(HaError::Ws(HaWsError::Command { code, .. }))
-                if code == energy::PREFS_NOT_FOUND =>
-            {
-                serde_json::json!({})
-            }
-            Err(e) => return format!("error: {e}"),
-        };
-        let update = match energy::add_device(
-            &prefs,
-            &p.stat_consumption,
-            p.name.as_deref(),
-            p.included_in_stat.as_deref(),
-        ) {
-            Ok(update) => update,
-            Err(e) => return format!("error: {e}"),
-        };
-        if !update.added {
-            return Self::text_result(serde_json::json!({
+        match ha
+            .add_energy_device(
+                &p.stat_consumption,
+                p.name.as_deref(),
+                p.included_in_stat.as_deref(),
+            )
+            .await
+        {
+            Ok(update) if update.added => Self::text_result(serde_json::json!({
+                "added": true,
+                "device_consumption": update.device_consumption,
+            })),
+            Ok(update) => Self::text_result(serde_json::json!({
                 "added": false,
                 "message": format!("{} is already an individual device", p.stat_consumption),
                 "device_consumption": update.device_consumption,
-            }));
-        }
-        match ha
-            .energy_save_device_consumption(update.device_consumption)
-            .await
-        {
-            Ok(saved) => Self::text_result(serde_json::json!({
-                "added": true,
-                "device_consumption": saved.get("device_consumption"),
             })),
             Err(e) => format!("error: {e}"),
         }
